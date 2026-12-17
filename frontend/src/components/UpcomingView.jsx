@@ -35,21 +35,26 @@ export default function UpcomingView({
   exportError,
 }) {
   const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('all');
   const [deletingId, setDeletingId] = useState(null);
   const [actionError, setActionError] = useState('');
   const locale = language === 'am' ? 'am-ET' : 'en-US';
   const visibleEvents = useMemo(() => {
     const term = search.trim().toLocaleLowerCase(locale);
-    if (!term) return events;
-    return events.filter((event) => [
-      event.title,
-      event.description,
-      event.category,
-      eventDateLabel(event, language),
-      event.gregorian_date,
-      event.event_time,
-    ].some((value) => String(value || '').toLocaleLowerCase(locale).includes(term)));
-  }, [events, language, locale, search]);
+    return events.filter((event) => {
+      if (category !== 'all' && event.category !== category) return false;
+      if (!term) return true;
+      return [
+        event.title,
+        event.description,
+        event.category,
+        t(language, event.category),
+        eventDateLabel(event, language),
+        event.gregorian_date,
+        event.event_time,
+      ].some((value) => String(value || '').toLocaleLowerCase(locale).includes(term));
+    });
+  }, [category, events, language, locale, search]);
 
   const remove = async (event) => {
     setDeletingId(event.id);
@@ -78,17 +83,29 @@ export default function UpcomingView({
       </header>
       {exportError && <p className="form-error" role="alert">{exportError}</p>}
 
-      <label className="upcoming-search">
-        <Search size={17} aria-hidden="true" />
-        <span className="sr-only">{t(language, 'searchEvents')}</span>
-        <input
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder={t(language, 'searchEvents')}
-          disabled={!authenticated}
-        />
-      </label>
+      <div className="upcoming-filters">
+        <label className="upcoming-search">
+          <Search size={17} aria-hidden="true" />
+          <span className="sr-only">{t(language, 'searchEvents')}</span>
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t(language, 'searchEvents')}
+            disabled={!authenticated}
+          />
+        </label>
+        <label className="upcoming-category-filter">
+          <span>{t(language, 'filterCategory')}</span>
+          <select value={category} onChange={(event) => setCategory(event.target.value)} disabled={!authenticated}>
+            <option value="all">{t(language, 'filterAllCategories')}</option>
+            <option value="personal">{t(language, 'personal')}</option>
+            <option value="work">{t(language, 'work')}</option>
+            <option value="holiday">{t(language, 'holiday')}</option>
+            <option value="birthday">{t(language, 'birthday')}</option>
+          </select>
+        </label>
+      </div>
 
       {!authenticated && (
         <div className="auth-required upcoming-auth-required">
@@ -105,7 +122,7 @@ export default function UpcomingView({
         </div>
       )}
       {authenticated && !loading && !error && !visibleEvents.length && (
-        <p className="upcoming-empty">{search ? t(language, 'noMatchingEvents') : t(language, 'noUpcomingEvents')}</p>
+        <p className="upcoming-empty">{search || category !== 'all' ? t(language, 'noMatchingEvents') : t(language, 'noUpcomingEvents')}</p>
       )}
       {authenticated && !loading && !error && visibleEvents.length > 0 && (
         <div className="upcoming-list" aria-live="polite">

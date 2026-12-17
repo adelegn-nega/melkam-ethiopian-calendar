@@ -15,11 +15,19 @@ copy .env.example .env
 npm start
 ```
 
-The server loads `.env` from the backend project directory, even when launched from another working directory. Set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` to match your MySQL setup; `DB_PASSWORD` must be non-empty. The API listens on `http://localhost:5000`; its development CORS origins allow `http://localhost:5173` and `http://127.0.0.1:5173`.
+The server loads `.env` from the backend project directory, even when launched from another working directory. Configure MySQL with either `DATABASE_URL` or the discrete `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, and `DB_NAME` variables. When both forms are present, `DATABASE_URL` takes precedence. The API listens on the host-provided `PORT`, falling back to `5000`; locally, it is available at `http://localhost:5000`.
 
-Set `JWT_SECRET` to a unique, high-entropy secret in production and configure
-`FRONTEND_ORIGIN` to the exact deployed frontend origin(s). Serve the production
+For Render/Railway, set `JWT_SECRET` to a unique random value of at least 32
+characters; production startup fails if it is missing, a placeholder, or too
+short. Configure
+`FRONTEND_ORIGIN` as a comma-separated list of deployed frontend origins, for
+example `https://your-app.vercel.app,https://your-domain.com`. Origins are
+normalized and matched exactly. In development the default CORS origins are
+`http://localhost:5173` and `http://127.0.0.1:5173`. Serve the production
 frontend and API over HTTPS.
+
+The health endpoint is `GET /api/health`; it returns `200` when the database is
+reachable and `503` when it is not.
 
 Run calendar engine tests with `npm test`.
 
@@ -44,3 +52,10 @@ Registration requires a name (up to 150 characters), valid email address, and
 password of at least 8 characters (up to 72 UTF-8 bytes). Calendar holidays,
 date conversions, and Bahire Hasab remain public; authenticated calendar
 responses include only the signed-in user's custom holidays.
+
+Event reminder offsets may be `0`, `15`, `60`, or `1440` minutes, or `null` for
+no reminder. A non-null reminder offset requires a valid `event_time`; this is
+validated for both event creation and updates.
+
+Recurring custom holidays may use Pagume 6, which is shown only in Ethiopian
+leap years. Pagume days 7 and later are rejected.

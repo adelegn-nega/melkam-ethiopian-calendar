@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 
 const databasePath = require.resolve('../src/config/database');
 const calls = [];
+let existingEventForValidation = { event_time: '09:30:00', reminder_offset_minutes: 15 };
 const pool = {
   async query(sql, values) {
     calls.push({ sql, values });
@@ -12,8 +13,17 @@ const pool = {
     calls.push({ sql, values });
     if (/^\s*INSERT/i.test(sql)) return [{ insertId: 8 }, []];
     if (/^\s*DELETE/i.test(sql)) return [{ affectedRows: 1 }, []];
+    if (/SELECT event_time, reminder_offset_minutes/i.test(sql)) {
+      return [[existingEventForValidation], []];
+    }
     if (/^\s*SELECT/i.test(sql)) {
-      return [[{ id: 8, user_id: 42, title: 'Private event' }], []];
+      return [[{
+        id: 8,
+        user_id: 42,
+        title: 'Private event',
+        event_time: '09:30:00',
+        reminder_offset_minutes: 15,
+      }], []];
     }
     return [{ affectedRows: 0 }, []];
   },
@@ -75,13 +85,13 @@ test('all event reads and mutations are constrained to the authenticated owner',
   });
   const updateResponse = await invoke(eventController.updateEvent, {
     ...base,
-    body: { title: 'Private event', event_time: '10:00', reminder_offset_minutes: 60 },
+    body: { title: 'Private event', reminder_offset_minutes: 60 },
   });
   await invoke(eventController.deleteEvent, base);
 
   assert.equal(updateResponse.statusCode, 200);
   const readsAndMutations = calls.filter(({ sql }) => /SELECT|UPDATE|DELETE/i.test(sql));
-  assert.equal(readsAndMutations.length, 7);
+  assert.equal(readsAndMutations.length, 8);
   readsAndMutations.forEach(({ sql, values }) => {
     assert.match(sql, /user_id\s*=\s*\?/i);
     assert.ok(values.includes(42));
@@ -99,6 +109,7 @@ test('all event reads and mutations are constrained to the authenticated owner',
 
 test('upcoming event reads reject invalid dates and event time/reminder values', async () => {
   calls.length = 0;
+  existingEventForValidation = { event_time: null, reminder_offset_minutes: null };
   const base = { user: { id: 42 }, params: {}, query: {} };
   const invalidDate = await invoke(eventController.listUpcomingEvents, {
     ...base,
@@ -115,8 +126,28 @@ test('upcoming event reads reject invalid dates and event time/reminder values',
       reminder_offset_minutes: 10,
     },
   });
+  const missingReminderTime = await invoke(eventController.createEvent, {
+    ...base,
+    body: {
+      title: 'Missing reminder time',
+      eth_year: 2019,
+      eth_month: 1,
+      eth_day: 1,
+      reminder_offset_minutes: 15,
+    },
+  });
+  const invalidReminderUpdate = await invoke(eventController.updateEvent, {
+    ...base,
+    params: { id: '8' },
+    body: { reminder_offset_minutes: 60 },
+  });
 
   assert.equal(invalidDate.statusCode, 400);
   assert.equal(invalidReminder.statusCode, 400);
-  assert.equal(calls.length, 0);
+  assert.equal(missingReminderTime.statusCode, 400);
+  assert.equal(missingReminderTime.body.error, 'event_time is required when a reminder is set');
+  assert.equal(invalidReminderUpdate.statusCode, 400);
+  assert.equal(invalidReminderUpdate.body.error, 'event_time is required when a reminder is set');
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].sql, /user_id\s*=\s*\?/i);
 });

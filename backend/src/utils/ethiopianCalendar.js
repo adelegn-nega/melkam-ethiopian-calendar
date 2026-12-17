@@ -152,9 +152,9 @@ function orthodoxEasterGregorian(year) {
   const julianMonth = Math.floor((d + e + 114) / 31);
   const julianDay = ((d + e + 114) % 31) + 1;
 
-  // Julian Easter is 13 days behind the Gregorian calendar from 1900 through 2099.
+  const gregorianOffset = Math.floor(year / 100) - Math.floor(year / 400) - 2;
   const julianAsGregorian = new Date(0);
-  julianAsGregorian.setUTCFullYear(year, julianMonth - 1, julianDay + 13);
+  julianAsGregorian.setUTCFullYear(year, julianMonth - 1, julianDay + gregorianOffset);
   julianAsGregorian.setUTCHours(0, 0, 0, 0);
   return formatGregorianDate(julianAsGregorian);
 }

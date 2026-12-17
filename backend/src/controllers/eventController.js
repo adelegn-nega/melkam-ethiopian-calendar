@@ -115,6 +115,9 @@ async function createEvent(req, res, next) {
   try {
     const errorMessage = validEventBody(req.body, true);
     if (errorMessage) return sendValidationError(res, errorMessage);
+    if (req.body.reminder_offset_minutes != null && !validTime(req.body.event_time)) {
+      return sendValidationError(res, 'event_time is required when a reminder is set');
+    }
     const { year, month, day, date } = toGregorian(req.body.eth_year, req.body.eth_month, req.body.eth_day);
     const [result] = await pool.execute(
       `INSERT INTO events
@@ -165,6 +168,26 @@ async function updateEvent(req, res, next) {
         `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
     }
     if (assignments.length === 0) return sendValidationError(res, 'At least one event field is required');
+
+    const reminderFieldsChanged = ['event_time', 'reminder_offset_minutes']
+      .some((field) => Object.prototype.hasOwnProperty.call(req.body, field));
+    if (reminderFieldsChanged) {
+      const [existingRows] = await pool.execute(
+        'SELECT event_time, reminder_offset_minutes FROM events WHERE id = ? AND user_id = ?',
+        [Number(req.params.id), req.user.id],
+      );
+      if (!existingRows[0]) return res.status(404).json({ error: 'Event not found' });
+
+      const eventTime = req.body.event_time === undefined
+        ? existingRows[0].event_time
+        : req.body.event_time;
+      const reminderOffset = req.body.reminder_offset_minutes === undefined
+        ? existingRows[0].reminder_offset_minutes
+        : req.body.reminder_offset_minutes;
+      if (reminderOffset != null && !validTime(eventTime)) {
+        return sendValidationError(res, 'event_time is required when a reminder is set');
+      }
+    }
 
     values.push(Number(req.params.id));
     values.push(req.user.id);

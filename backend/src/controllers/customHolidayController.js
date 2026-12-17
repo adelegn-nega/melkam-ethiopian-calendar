@@ -59,6 +59,10 @@ function validateBody(body, requireAll) {
   return null;
 }
 
+function validRecurringDate(month, day) {
+  return month !== 13 || day <= 6;
+}
+
 function parsePublicFilter(value) {
   if (value === undefined) return { value: undefined };
   if (value === 'true') return { value: true };
@@ -92,6 +96,9 @@ async function createCustomHoliday(req, res, next) {
   try {
     const errorMessage = validateBody(req.body, true);
     if (errorMessage) return sendValidationError(res, errorMessage);
+    if (!validRecurringDate(Number(req.body.eth_month), Number(req.body.eth_day))) {
+      return sendValidationError(res, 'eth_day must be between 1 and 6 for Pagume');
+    }
     const holiday = await customHolidayModel.create({
       name_am: req.body.name_am,
       name_en: req.body.name_en,
@@ -113,6 +120,15 @@ async function updateCustomHoliday(req, res, next) {
     const fields = ['name_am', 'name_en', 'eth_month', 'eth_day', 'is_public_holiday'];
     if (!fields.some((field) => req.body[field] !== undefined)) {
       return sendValidationError(res, 'At least one custom holiday field is required');
+    }
+    if (req.body.eth_month !== undefined || req.body.eth_day !== undefined) {
+      const existing = await customHolidayModel.findById(Number(req.params.id), req.user.id);
+      if (!existing) return res.status(404).json({ error: 'Custom holiday not found' });
+      const month = Number(req.body.eth_month ?? existing.eth_month);
+      const day = Number(req.body.eth_day ?? existing.eth_day);
+      if (!validRecurringDate(month, day)) {
+        return sendValidationError(res, 'eth_day must be between 1 and 6 for Pagume');
+      }
     }
     const data = {};
     fields.forEach((field) => {

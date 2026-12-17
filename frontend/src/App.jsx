@@ -1,11 +1,35 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { ArrowLeftRight, CalendarDays, CheckCircle2, ChevronDown, CircleAlert, Download, Globe2, Leaf, ListFilter, LogOut, Palette, Plus, RefreshCw, Sparkles, Wifi, WifiOff } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowLeftRight, Bell, CalendarDays, CheckCircle2, ChevronDown, CircleAlert, Clock3, Download, Globe2, Leaf, ListFilter, LogIn, LogOut, Palette, Plus, RefreshCw, Sparkles, Wifi, WifiOff } from 'lucide-react';
 import CalendarView from './components/CalendarView.jsx';
 import AuthDialog from './components/AuthDialog.jsx';
 import EventDrawer from './components/EventDrawer.jsx';
 import { api } from './services/api.js';
-import { formatGregorianDate } from './utils/calendar.js';
+import { offlineStore } from './services/offlineStore.js';
+import { formatGregorianDate, getEthMonthLength } from './utils/calendar.js';
+import { getEthiopianClockParts } from './utils/clock.js';
 import { t } from './utils/i18n.js';
+import { collectDueReminders } from './utils/reminders.js';
+
+const LOCAL_CLOCK_FORMATTERS = {
+  en: new Intl.DateTimeFormat('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  }),
+  am: new Intl.DateTimeFormat('am-ET', {
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  }),
+};
+const CLOCK_NUMBER_FORMATTERS = {
+  en: new Intl.NumberFormat('en-US', { useGrouping: false }),
+  am: new Intl.NumberFormat('am-ET', { useGrouping: false }),
+};
+const CLOCK_TWO_DIGIT_FORMATTERS = {
+  en: new Intl.NumberFormat('en-US', { useGrouping: false, minimumIntegerDigits: 2 }),
+  am: new Intl.NumberFormat('am-ET', { useGrouping: false, minimumIntegerDigits: 2 }),
+};
 
 const UpcomingView = lazy(() => import('./components/UpcomingView.jsx'));
 const DateConverter = lazy(() => import('./components/DateConverter.jsx'));
@@ -22,6 +46,7 @@ export default function App() {
   const [customHolidays, setCustomHolidays] = useState([]);
   const [today, setToday] = useState(null);
   const [todayGregorian, setTodayGregorian] = useState('');
+  const [clockNow, setClockNow] = useState(() => new Date());
   const [selectedDay, setSelectedDay] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [pendingEditEvent, setPendingEditEvent] = useState(null);
@@ -40,12 +65,26 @@ export default function App() {
   const [language, setLanguage] = useState(() => localStorage.getItem('melkam-language') || 'en');
   const [themeMode, setThemeMode] = useState(() => localStorage.getItem('melkam-theme') || 'normal');
   const [authToken, setAuthToken] = useState(() => localStorage.getItem('melkam-auth-token') || '');
-  const [authUser, setAuthUser] = useState(null);
+  const [authUser, setAuthUser] = useState(() =>
+    offlineStore.getCachedUser(localStorage.getItem('melkam-auth-token') || ''),
+  );
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
   const [toast, setToast] = useState(null);
+  const [remindersEnabled, setRemindersEnabled] = useState(
+    () => localStorage.getItem('melkam-reminders-enabled') === 'true',
+  );
+  const [notificationPermission, setNotificationPermission] = useState(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? window.Notification.permission
+      : 'unsupported',
+  );
+  const [notificationRequesting, setNotificationRequesting] = useState(false);
+  const firedReminderKeys = useRef(new Set());
+  const queueSyncRunning = useRef(false);
   const [installPrompt, setInstallPrompt] = useState(null);
   const [appInstalled, setAppInstalled] = useState(false);
   const [connection, setConnection] = useState(() => api.getSyncStatus());
+  const [dataRefreshVersion, setDataRefreshVersion] = useState(0);
   const [backupLoading, setBackupLoading] = useState(false);
   const [backupError, setBackupError] = useState('');
   const [converterMode, setConverterMode] = useState('toEth');
@@ -54,6 +93,7 @@ export default function App() {
   const [conversion, setConversion] = useState(null);
   const [conversionLoading, setConversionLoading] = useState(false);
   const [conversionError, setConversionError] = useState('');
+  const [conversionErrorField, setConversionErrorField] = useState('');
 
   const initialize = useCallback(async () => {
     setInitialLoading(true);
@@ -81,6 +121,11 @@ export default function App() {
   }, []);
 
   useEffect(() => { initialize(); }, [initialize]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => setClockNow(new Date()), 1000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   useEffect(() => api.subscribeStatus(setConnection), []);
 
@@ -122,7 +167,69 @@ export default function App() {
   }, [toast]);
 
   useEffect(() => {
+    const refreshNotificationPermission = () => {
+      setNotificationPermission('Notification' in window
+        ? window.Notification.permission
+        : 'unsupported');
+    };
+    window.addEventListener('focus', refreshNotificationPermission);
+    document.addEventListener('visibilitychange', refreshNotificationPermission);
+    return () => {
+      window.removeEventListener('focus', refreshNotificationPermission);
+      document.removeEventListener('visibilitychange', refreshNotificationPermission);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!remindersEnabled || !authUser || !upcomingEvents.length) return undefined;
+
+    const deliverDueReminders = () => {
+      const dueReminders = collectDueReminders(upcomingEvents, Date.now(), firedReminderKeys.current);
+      if (!dueReminders.length) return;
+
+      const fallbackTitles = [];
+      dueReminders.forEach(({ event, key }) => {
+        const permission = 'Notification' in window ? window.Notification.permission : 'unsupported';
+        if (permission !== 'granted') {
+          fallbackTitles.push(event.title);
+          return;
+        }
+
+        try {
+          const notification = new window.Notification(t(language, 'reminderNotificationTitle'), {
+            body: event.title,
+            tag: `melkam-reminder-${authUser.id}-${key}`,
+            renotify: false,
+          });
+          notification.onclick = () => window.focus();
+        } catch (error) {
+          console.error('Could not show a browser reminder notification:', error);
+          fallbackTitles.push(event.title);
+        }
+      });
+
+      if (fallbackTitles.length) {
+        const reminderLabel = t(language, fallbackTitles.length === 1 ? 'reminderDue' : 'remindersDue');
+        setToast({
+          message: `${reminderLabel} ${fallbackTitles.join(', ')}`,
+          reminder: true,
+          id: Date.now(),
+        });
+      }
+    };
+
+    deliverDueReminders();
+    const interval = window.setInterval(deliverDueReminders, 15_000);
+    document.addEventListener('visibilitychange', deliverDueReminders);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', deliverDueReminders);
+    };
+  }, [authUser, language, remindersEnabled, upcomingEvents]);
+
+  useEffect(() => {
     api.setAuthToken(authToken);
+    api.setUserId(authUser?.id ?? null);
     if (authToken) localStorage.setItem('melkam-auth-token', authToken);
     else localStorage.removeItem('melkam-auth-token');
     setEvents([]);
@@ -132,15 +239,32 @@ export default function App() {
     setHolidays([]);
     if (!authToken) {
       setAuthUser(null);
+      api.setUserId(null);
+      offlineStore.clearCachedUser();
       return;
     }
     let active = true;
     api.getMe().then((data) => {
-      if (active) setAuthUser(data.user);
-    }).catch(() => {
       if (active) {
-        setAuthUser(null);
-        setAuthToken('');
+        offlineStore.cacheUser(authToken, data.user);
+        api.setUserId(data.user.id);
+        setAuthUser(data.user);
+      }
+    }).catch((error) => {
+      if (active) {
+        if (error.status === 401 || error.status === 403) {
+          offlineStore.clearCachedUser();
+          setAuthUser(null);
+          setAuthToken('');
+        } else {
+          const cachedUser = offlineStore.getCachedUser(authToken);
+          if (cachedUser) {
+            api.setUserId(cachedUser.id);
+            setAuthUser(cachedUser);
+          } else {
+            console.error('Could not restore the signed-in user for offline use:', error);
+          }
+        }
       }
     });
     return () => { active = false; };
@@ -148,12 +272,10 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    if (!authToken || activeSection !== 'holidays') {
-      if (!authToken) {
-        setCustomHolidays([]);
-        setCustomLoading(false);
-        setCustomError('');
-      }
+    if (!authToken || !authUser?.id) {
+      setCustomHolidays([]);
+      setCustomLoading(false);
+      setCustomError('');
       return () => { active = false; };
     }
     setCustomLoading(true);
@@ -166,7 +288,7 @@ export default function App() {
       if (active) setCustomLoading(false);
     });
     return () => { active = false; };
-  }, [authToken, activeSection]);
+  }, [authToken, authUser?.id, dataRefreshVersion]);
 
   useEffect(() => {
     let active = true;
@@ -186,7 +308,7 @@ export default function App() {
       if (active) setUpcomingLoading(false);
     });
     return () => { active = false; };
-  }, [authToken, todayGregorian]);
+  }, [authToken, todayGregorian, authUser?.id, dataRefreshVersion]);
 
   useEffect(() => {
     if (!view || activeSection !== 'holidays') return undefined;
@@ -205,7 +327,38 @@ export default function App() {
       if (active) setHolidaysLoading(false);
     });
     return () => { active = false; };
-  }, [view?.year, authToken, activeSection]);
+  }, [view?.year, authToken, activeSection, dataRefreshVersion]);
+
+  useEffect(() => {
+    const synchronize = async (checkHealth = false) => {
+      if (!navigator.onLine || queueSyncRunning.current) return;
+      queueSyncRunning.current = true;
+      try {
+        if (checkHealth) await api.checkHealth();
+        if (authToken && authUser?.id) {
+          const changes = await api.syncPendingMutations(authUser.id);
+          if (changes.eventsChanged || changes.customHolidaysChanged) {
+            setDataRefreshVersion((version) => version + 1);
+          }
+        }
+      } catch (error) {
+        console.error('Could not sync offline calendar changes:', error);
+      } finally {
+        queueSyncRunning.current = false;
+      }
+    };
+
+    const handleOnline = () => { synchronize(true); };
+    window.addEventListener('online', handleOnline);
+    const interval = window.setInterval(() => { synchronize(true); }, 30_000);
+    if (connection.pendingChanges > 0) synchronize();
+    else if (connection.online) synchronize(true);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.clearInterval(interval);
+    };
+  }, [authToken, authUser?.id, connection.online, connection.pendingChanges]);
 
   useEffect(() => {
     if (!view) return undefined;
@@ -238,7 +391,7 @@ export default function App() {
       if (active) setEventsLoading(false);
     });
     return () => { active = false; };
-  }, [view, authToken]);
+  }, [view, authToken, authUser?.id, dataRefreshVersion]);
 
   const openDay = (dayData) => {
     if (!monthData || !dayData) return;
@@ -326,9 +479,31 @@ export default function App() {
   };
 
   const convertDate = async () => {
-    setConversionLoading(true);
     setConversionError('');
+    setConversionErrorField('');
     setConversion(null);
+    if (converterMode === 'toEth' && !gregorianDate) {
+      setConversionError(t(language, 'gregorianDateRequired'));
+      setConversionErrorField('gregorianDate');
+      return;
+    }
+    if (converterMode === 'toGreg') {
+      const year = Number(ethiopianDate.year);
+      const month = Number(ethiopianDate.month);
+      const day = Number(ethiopianDate.day);
+      if (!Number.isInteger(year) || year < 1) {
+        setConversionError(t(language, 'ethiopianYearRequired'));
+        setConversionErrorField('year');
+        return;
+      }
+      const monthLength = getEthMonthLength(year, month);
+      if (!monthLength || !Number.isInteger(day) || day < 1 || day > monthLength) {
+        setConversionError(t(language, 'invalidEthiopianDate'));
+        setConversionErrorField('day');
+        return;
+      }
+    }
+    setConversionLoading(true);
     try {
       const result = converterMode === 'toEth'
         ? await api.convertToEthiopian(gregorianDate)
@@ -345,6 +520,7 @@ export default function App() {
       }
     } catch (error) {
       setConversionError(error.message);
+      setConversionErrorField('');
     } finally {
       setConversionLoading(false);
     }
@@ -372,8 +548,32 @@ export default function App() {
   };
 
   const saveEvent = async (id, payload) => {
-    if (id) await api.updateEvent(id, payload);
-    else await api.createEvent(payload);
+    const localDate = selectedDay &&
+      Number(payload.eth_year) === selectedDay.year &&
+      Number(payload.eth_month) === selectedDay.month &&
+      Number(payload.eth_day) === selectedDay.day
+      ? selectedDay.gregorianDate
+      : monthData?.ethYear === Number(payload.eth_year) &&
+          monthData?.ethMonth === Number(payload.eth_month)
+        ? monthData.days.find((day) => day.day === Number(payload.eth_day))?.gregorianDate
+        : undefined;
+    const localFields = localDate ? { gregorian_date: localDate } : {};
+    const result = id
+      ? await api.updateEvent(id, payload, localFields)
+      : await api.createEvent(payload, localFields);
+    if (result?.queued) {
+      const cachedEvents = offlineStore.getUserState(authUser.id).events;
+      setEvents(cachedEvents.filter((event) =>
+        Number(event.eth_year) === view.year &&
+        Number(event.eth_month) === view.month));
+      setUpcomingEvents(cachedEvents.filter((event) =>
+        String(event.gregorian_date).slice(0, 10) >= todayGregorian));
+      setEventsError('');
+      setUpcomingError('');
+      setPendingEditEvent(null);
+      setToast({ key: 'savedOffline', id: Date.now() });
+      return;
+    }
     const [refreshed, upcoming] = await Promise.all([
       api.getEvents(view.year, view.month),
       todayGregorian ? api.getUpcomingEvents(todayGregorian) : Promise.resolve({ events: [] }),
@@ -381,11 +581,24 @@ export default function App() {
     setEvents(refreshed.events);
     setUpcomingEvents(upcoming.events);
     setPendingEditEvent(null);
-    setToast({ key: id ? 'eventUpdated' : 'eventCreated', id: Date.now() });
+    setToast({ key: result?.queued ? 'savedOffline' : id ? 'eventUpdated' : 'eventCreated', id: Date.now() });
   };
 
   const deleteEvent = async (id) => {
-    await api.deleteEvent(id);
+    const result = await api.deleteEvent(id);
+    if (result?.queued) {
+      const cachedEvents = offlineStore.getUserState(authUser.id).events;
+      setEvents(cachedEvents.filter((event) =>
+        Number(event.eth_year) === view.year &&
+        Number(event.eth_month) === view.month));
+      setUpcomingEvents(cachedEvents.filter((event) =>
+        String(event.gregorian_date).slice(0, 10) >= todayGregorian));
+      setEventsError('');
+      setUpcomingError('');
+      if (pendingEditEvent?.id === id) setPendingEditEvent(null);
+      setToast({ key: 'savedOffline', id: Date.now() });
+      return;
+    }
     const [refreshed, upcoming] = await Promise.all([
       api.getEvents(view.year, view.month),
       todayGregorian ? api.getUpcomingEvents(todayGregorian) : Promise.resolve({ events: [] }),
@@ -393,7 +606,7 @@ export default function App() {
     setEvents(refreshed.events);
     setUpcomingEvents(upcoming.events);
     if (pendingEditEvent?.id === id) setPendingEditEvent(null);
-    setToast({ key: 'eventDeleted', id: Date.now() });
+    setToast({ key: result?.queued ? 'savedOffline' : 'eventDeleted', id: Date.now() });
   };
 
   const authenticate = async (mode, fullName, email, password) => {
@@ -401,13 +614,62 @@ export default function App() {
       ? await api.register(fullName, email, password)
       : await api.login(email, password);
     api.setAuthToken(data.token);
+    api.setUserId(data.user.id);
+    offlineStore.cacheUser(data.token, data.user);
     setAuthToken(data.token);
     setAuthUser(data.user);
     setToast({ key: mode === 'signup' ? 'registrationSuccess' : 'loginSuccess', id: Date.now() });
   };
 
+  const toggleReminders = async () => {
+    if (remindersEnabled) {
+      setRemindersEnabled(false);
+      localStorage.removeItem('melkam-reminders-enabled');
+      setToast({ key: 'remindersDisabled', id: Date.now() });
+      return;
+    }
+
+    let permission = 'unsupported';
+    if ('Notification' in window) {
+      permission = window.Notification.permission;
+      if (permission === 'default') {
+        setNotificationRequesting(true);
+        try {
+          permission = await window.Notification.requestPermission();
+        } catch (error) {
+          console.error('Could not request browser notification permission:', error);
+          setNotificationPermission('default');
+          setRemindersEnabled(true);
+          localStorage.setItem('melkam-reminders-enabled', 'true');
+          setToast({
+            message: `${t(language, 'notificationPermissionError')} ${error.message}`,
+            error: true,
+            id: Date.now(),
+          });
+          return;
+        } finally {
+          setNotificationRequesting(false);
+        }
+      }
+    }
+
+    setNotificationPermission(permission);
+    setRemindersEnabled(true);
+    localStorage.setItem('melkam-reminders-enabled', 'true');
+    const toastKey = permission === 'granted'
+      ? 'browserNotificationsEnabled'
+      : permission === 'denied'
+        ? 'notificationPermissionDenied'
+        : permission === 'unsupported'
+          ? 'notificationUnsupported'
+          : 'notificationPermissionPending';
+    setToast({ key: toastKey, id: Date.now() });
+  };
+
   const logout = () => {
     api.setAuthToken('');
+    api.setUserId(null);
+    offlineStore.clearCachedUser();
     setAuthToken('');
     setAuthUser(null);
     setEvents([]);
@@ -420,8 +682,15 @@ export default function App() {
   };
 
   const saveCustomHoliday = async (id, payload) => {
-    if (id) await api.updateCustomHoliday(id, payload);
-    else await api.createCustomHoliday(payload);
+    const result = id
+      ? await api.updateCustomHoliday(id, payload)
+      : await api.createCustomHoliday(payload);
+    if (result?.queued) {
+      setCustomHolidays(offlineStore.getUserState(authUser.id).customHolidays);
+      setCustomError('');
+      setToast({ key: 'savedOffline', id: Date.now() });
+      return;
+    }
     const [customData, holidayData, monthDataResponse] = await Promise.all([
       api.getCustomHolidays(),
       api.getHolidays(view.year),
@@ -430,11 +699,17 @@ export default function App() {
     setCustomHolidays(customData.custom_holidays);
     setHolidays(holidayData.holidays);
     setMonthData(monthDataResponse);
-    setToast({ key: 'customHolidaySaved', id: Date.now() });
+    setToast({ key: result?.queued ? 'savedOffline' : 'customHolidaySaved', id: Date.now() });
   };
 
   const deleteCustomHoliday = async (id) => {
-    await api.deleteCustomHoliday(id);
+    const result = await api.deleteCustomHoliday(id);
+    if (result?.queued) {
+      setCustomHolidays(offlineStore.getUserState(authUser.id).customHolidays);
+      setCustomError('');
+      setToast({ key: 'savedOffline', id: Date.now() });
+      return;
+    }
     const [customData, holidayData, monthDataResponse] = await Promise.all([
       api.getCustomHolidays(),
       api.getHolidays(view.year),
@@ -443,7 +718,7 @@ export default function App() {
     setCustomHolidays(customData.custom_holidays);
     setHolidays(holidayData.holidays);
     setMonthData(monthDataResponse);
-    setToast({ key: 'customHolidayDeleted', id: Date.now() });
+    setToast({ key: result?.queued ? 'savedOffline' : 'customHolidayDeleted', id: Date.now() });
   };
 
   const exportBackup = async () => {
@@ -497,12 +772,16 @@ export default function App() {
   const todayEvents = upcomingEvents.filter((event) => String(event.gregorian_date).slice(0, 10) === todayGregorian);
   const futureEvents = upcomingEvents.filter((event) => String(event.gregorian_date).slice(0, 10) > todayGregorian);
   const agendaPreview = [...todayEvents, ...futureEvents].slice(0, 2);
+  const clockLanguage = language === 'am' ? 'am' : 'en';
+  const ethiopianClock = getEthiopianClockParts(clockNow);
+  const localClockText = LOCAL_CLOCK_FORMATTERS[clockLanguage].format(clockNow);
+  const ethiopianClockText = `${CLOCK_NUMBER_FORMATTERS[clockLanguage].format(ethiopianClock.hour)}:${CLOCK_TWO_DIGIT_FORMATTERS[clockLanguage].format(ethiopianClock.minute)}:${CLOCK_TWO_DIGIT_FORMATTERS[clockLanguage].format(ethiopianClock.second)}`;
   const syncState = !connection.online
     ? 'offline'
-    : connection.syncing
-      ? 'syncing'
-      : connection.error
-        ? 'error'
+    : connection.error
+      ? 'error'
+      : connection.syncing || connection.pendingChanges > 0
+        ? 'syncing'
         : 'synced';
   const drawerEvents = selectedDay
     ? events.filter((event) => Number(event.eth_year) === selectedDay.year &&
@@ -547,6 +826,23 @@ export default function App() {
           <button type="button" className="install-button" aria-label={t(language, 'installApp')} onClick={installApp}>
             <Download size={15} /> <span>{t(language, 'installApp')}</span>
           </button>
+          {authUser && (
+            <button
+              type="button"
+              className={`notification-button${remindersEnabled ? ' is-enabled' : ''}`}
+              aria-label={t(language, remindersEnabled ? 'disableReminders' : 'enableReminders')}
+              aria-pressed={remindersEnabled}
+              aria-busy={notificationRequesting}
+              disabled={notificationRequesting}
+              title={t(language, remindersEnabled
+                ? notificationPermission === 'granted' ? 'browserNotificationsEnabled' : 'inAppRemindersEnabled'
+                : 'enableReminders')}
+              onClick={toggleReminders}
+            >
+              <Bell size={15} />
+              <span>{t(language, remindersEnabled ? 'disableReminders' : 'enableReminders')}</span>
+            </button>
+          )}
           <label className="theme-select-wrap">
             <Palette size={15} />
             <span className="sr-only">{t(language, 'themeSelect')}</span>
@@ -557,14 +853,17 @@ export default function App() {
             </select>
           </label>
           {authUser ? (
-            <button type="button" className="account-button" title={t(language, 'signOut')} aria-label={t(language, 'signOut')} onClick={logout}>
-              <span className="avatar">{authUser.full_name.charAt(0)}</span>
+            <button type="button" className="account-button account-signed-in" title={`${t(language, 'signedInAs')} ${authUser.full_name}. ${t(language, 'signOut')}`} aria-label={`${t(language, 'signedInAs')} ${authUser.full_name}. ${t(language, 'signOut')}`} onClick={logout}>
+              <span className="avatar" aria-hidden="true">{authUser.full_name.charAt(0).toUpperCase()}</span>
               <span className="account-name">{authUser.full_name}</span>
               <span className="account-action-label">{t(language, 'signOut')}</span>
               <LogOut size={15} aria-hidden="true" />
             </button>
           ) : (
-            <button type="button" className="avatar" aria-label={t(language, 'signIn')} onClick={() => setAuthDialogOpen(true)}>አ</button>
+            <button type="button" className="account-button sign-in-button" title={`${t(language, 'account')}: ${t(language, 'signIn')}`} aria-label={`${t(language, 'account')}: ${t(language, 'signIn')}`} onClick={() => setAuthDialogOpen(true)}>
+              <LogIn size={15} aria-hidden="true" />
+              <span className="account-action-label">{t(language, 'signIn')}</span>
+            </button>
           )}
         </div>
       </header>
@@ -604,6 +903,18 @@ export default function App() {
                   { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' },
                   language === 'am' ? 'am-ET' : 'en-US',
                 )}</span>
+                <div className="summary-clocks">
+                  <div className="summary-clock-row">
+                    <Clock3 size={12} aria-hidden="true" />
+                    <span>{t(language, 'localTime')}</span>
+                    <time dateTime={clockNow.toISOString()}>{localClockText}</time>
+                  </div>
+                  <div className="summary-clock-row ethiopian-clock-row">
+                    <span>{t(language, 'ethiopianTime')}</span>
+                    <time dateTime={clockNow.toISOString()}>{ethiopianClockText}</time>
+                    <span className="ethiopian-clock-period">{t(language, ethiopianClock.period)}</span>
+                  </div>
+                </div>
               </div>
               <div className="summary-divider" />
               <div className="summary-detail"><span>{t(language, 'ethiopianYear')}</span><strong>{today.year} <small>ዓ.ም</small></strong></div>
@@ -683,14 +994,15 @@ export default function App() {
             <div className="secondary-tool-view">
               <DateConverter
                 mode={converterMode}
-                onChangeMode={(mode) => { setConverterMode(mode); setConversion(null); setConversionError(''); }}
+                onChangeMode={(mode) => { setConverterMode(mode); setConversion(null); setConversionError(''); setConversionErrorField(''); }}
                 gregorianDate={gregorianDate}
-                onChangeGregorianDate={(value) => { setGregorianDate(value); setConversion(null); setConversionError(''); }}
+                onChangeGregorianDate={(value) => { setGregorianDate(value); setConversion(null); setConversionError(''); setConversionErrorField(''); }}
                 ethiopianDate={ethiopianDate}
-                onChangeEthiopianDate={(value) => { setEthiopianDate(value); setConversion(null); setConversionError(''); }}
+                onChangeEthiopianDate={(value) => { setEthiopianDate(value); setConversion(null); setConversionError(''); setConversionErrorField(''); }}
                 result={conversion}
                 loading={conversionLoading}
                 error={conversionError}
+                errorField={conversionErrorField}
                 onConvert={convertDate}
                 onGoToDate={showConvertedDate}
                 language={language}
@@ -740,8 +1052,14 @@ export default function App() {
         language={language}
         initialEditingEvent={pendingEditEvent}
       />
-      {toast && <div className="toast-notice" key={toast.id} role="status" aria-live="polite">
-        <CheckCircle2 size={17} /> {t(language, toast.key)}
+      {toast && <div
+        className="toast-notice"
+        key={toast.id}
+        role={toast.error ? 'alert' : 'status'}
+        aria-live={toast.error ? 'assertive' : 'polite'}
+      >
+        {toast.error ? <CircleAlert size={17} /> : toast.reminder ? <Bell size={17} /> : <CheckCircle2 size={17} />}
+        {toast.message || t(language, toast.key)}
       </div>}
       <AuthDialog open={authDialogOpen} onClose={() => setAuthDialogOpen(false)} onAuthenticate={authenticate} language={language} />
     </div>

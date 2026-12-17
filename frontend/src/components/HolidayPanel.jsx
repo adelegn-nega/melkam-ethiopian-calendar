@@ -18,6 +18,15 @@ export default function HolidayPanel({
   onSaveCustomHoliday,
   onDeleteCustomHoliday,
 }) {
+  const otherLanguage = language === 'am' ? 'en' : 'am';
+  const formatNumber = (value) => language === 'am' ? toGeezNumber(value) : String(value);
+  const bahireStats = [
+    ['ameteAlem', bahire?.ameteAlem],
+    ['wenber', bahire?.wenber],
+    ['abektie', bahire?.abektie],
+    ['metqi', bahire?.metqi],
+    ['mebajaHamer', bahire?.mebajaHamer],
+  ];
 
   return (
     <section className="side-card holiday-panel">
@@ -29,13 +38,24 @@ export default function HolidayPanel({
       <div className="bahire-summary">
         <div className="bahire-heading">
           <span lang={language === 'am' ? 'am' : 'en'}>{t(language, 'bahireTitle')}</span>
-          <span className="bahire-year">{year} ዓ.ም</span>
+          <span className="bahire-year">{formatNumber(year)} {t(language, 'ethiopianYearSuffix')}</span>
         </div>
         <div className="bahire-stats">
-          <div><span>ወንበር · Wenber</span><strong>{bahire ? toGeezNumber(bahire.wenber) : '—'}</strong></div>
-          <div><span>አበቅቴ · Abektie</span><strong>{bahire ? toGeezNumber(bahire.abektie) : '—'}</strong></div>
-          <div><span>መጥቅ · Metqi</span><strong>{bahire ? toGeezNumber(bahire.metqi) : '—'}</strong></div>
+          {bahireStats.map(([key, value]) => (
+            <div key={key}>
+              <span>{t(language, key)} <small>({t(otherLanguage, key)})</small></span>
+              <strong>{value == null ? '—' : formatNumber(value)}</strong>
+            </div>
+          ))}
         </div>
+        <details className="bahire-formulas">
+          <summary>{t(language, 'bahireShowFormulas')}</summary>
+          <ul>
+            {['AmeteAlem', 'Wenber', 'Abektie', 'Metqi', 'MebajaHamer'].map((formula) => (
+              <li key={formula}>{t(language, `bahireFormula${formula}`)}</li>
+            ))}
+          </ul>
+        </details>
       </div>
 
       <div className="holiday-list-heading">
@@ -48,13 +68,16 @@ export default function HolidayPanel({
           {holidays.map((holiday, index) => (
             <article className="holiday-row" key={`${holiday.nameEn}-${holiday.gregorianDate}-${index}`}>
               <div className={`holiday-date ${holiday.type === 'movable' ? 'movable' : ''}`}>
-                <span lang="am">{toGeezNumber(holiday.ethDay)}</span>
+                <span lang={language === 'am' ? 'am' : 'en'}>{formatNumber(holiday.ethDay)}</span>
                 <span>{language === 'am'
                   ? ETHIOPIAN_MONTHS[holiday.ethMonth - 1]?.am.slice(0, 3)
                   : ETHIOPIAN_MONTHS[holiday.ethMonth - 1]?.en.slice(0, 3)}</span>
               </div>
               <div className="holiday-info">
-                <strong lang={language === 'am' ? 'am' : 'en'}>{language === 'am' ? holiday.nameAm : holiday.nameEn}</strong>
+                <div className="holiday-name-row">
+                  <strong lang={language === 'am' ? 'am' : 'en'}>{language === 'am' ? holiday.nameAm : holiday.nameEn}</strong>
+                  {holiday.type === 'movable' && <span className="holiday-type">{t(language, 'movableHoliday')}</span>}
+                </div>
                 <span>{language === 'am' ? holiday.nameEn : holiday.nameAm}</span>
               </div>
               <time dateTime={holiday.gregorianDate}>{formatGregorianDate(

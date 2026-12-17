@@ -51,25 +51,34 @@ export default function EventDrawer({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const [formError, setFormError] = useState('');
+  const [formErrorField, setFormErrorField] = useState('');
   const eventFormRef = useRef(null);
   const titleInputRef = useRef(null);
+  const eventTimeInputRef = useRef(null);
 
   useEffect(() => {
     if (open) {
       setEditing(initialEditingEvent || null);
       setForm(initialEditingEvent ? formFromEvent(initialEditingEvent) : EMPTY_FORM);
       setFormError('');
+      setFormErrorField('');
     }
   }, [open, date?.year, date?.month, date?.day, initialEditingEvent?.id]);
 
   if (!open || !date) return null;
   const month = ETHIOPIAN_MONTHS[date.month - 1];
   const datePayload = { eth_year: date.year, eth_month: date.month, eth_day: date.day };
+  const updateFormField = (field, value) => {
+    setForm((current) => ({ ...current, [field]: value }));
+    setFormError('');
+    setFormErrorField('');
+  };
 
   const startCreate = () => {
     setEditing(null);
     setForm(EMPTY_FORM);
     setFormError('');
+    setFormErrorField('');
     requestAnimationFrame(() => {
       eventFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       titleInputRef.current?.focus({ preventScroll: true });
@@ -80,6 +89,7 @@ export default function EventDrawer({
     setEditing(event);
     setForm(formFromEvent(event));
     setFormError('');
+    setFormErrorField('');
     requestAnimationFrame(() => {
       eventFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       titleInputRef.current?.focus({ preventScroll: true });
@@ -90,14 +100,24 @@ export default function EventDrawer({
     event.preventDefault();
     if (!form.title.trim()) {
       setFormError(t(language, 'titleRequired'));
+      setFormErrorField('title');
+      titleInputRef.current?.focus();
+      return;
+    }
+    if (form.reminder_offset_minutes !== '' && !form.event_time) {
+      setFormError(t(language, 'reminderRequiresTime'));
+      setFormErrorField('event_time');
+      eventTimeInputRef.current?.focus();
       return;
     }
     if (new TextEncoder().encode(form.description).length > 65535) {
       setFormError(t(language, 'descriptionTooLong'));
+      setFormErrorField('description');
       return;
     }
     setSaving(true);
     setFormError('');
+    setFormErrorField('');
     try {
       await onSave(editing?.id, {
         ...datePayload,
@@ -111,7 +131,22 @@ export default function EventDrawer({
       });
       startCreate();
     } catch (saveError) {
-      setFormError(saveError.message);
+      if (saveError.message === 'event_time is required when a reminder is set') {
+        setFormError(t(language, 'reminderRequiresTime'));
+        setFormErrorField('event_time');
+      } else if (saveError.message.includes('event_time')) {
+        setFormError(t(language, 'invalidEventTime'));
+        setFormErrorField('event_time');
+      } else if (saveError.message.includes('title')) {
+        setFormError(t(language, 'titleRequired'));
+        setFormErrorField('title');
+      } else if (saveError.message.includes('description')) {
+        setFormError(t(language, 'descriptionTooLong'));
+        setFormErrorField('description');
+      } else {
+        setFormError(saveError.message);
+        setFormErrorField('');
+      }
     } finally {
       setSaving(false);
     }
@@ -119,12 +154,14 @@ export default function EventDrawer({
 
   const remove = async (eventId) => {
     setFormError('');
+    setFormErrorField('');
     setDeletingId(eventId);
     try {
       await onDelete(eventId);
       if (editing?.id === eventId) startCreate();
     } catch (deleteError) {
       setFormError(deleteError.message);
+      setFormErrorField('');
     } finally {
       setDeletingId(null);
     }
@@ -195,10 +232,11 @@ export default function EventDrawer({
               {editing && <button type="button" className="text-button" onClick={startCreate} disabled={saving || deletingId !== null}>{t(language, 'cancelEdit')}</button>}
             </div>
             <label className="form-label">{t(language, 'title')}
-              <input ref={titleInputRef} required maxLength="200" value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder={t(language, 'titlePlaceholder')} />
+              <input ref={titleInputRef} id="event-title" required maxLength="200" value={form.title} onChange={(event) => updateFormField('title', event.target.value)} placeholder={t(language, 'titlePlaceholder')} aria-invalid={formErrorField === 'title'} aria-describedby={formErrorField === 'title' ? 'event-form-error' : undefined} />
             </label>
             <label className="form-label">{t(language, 'description')} <span className="optional-label">{t(language, 'optional')}</span>
-              <textarea rows="2" maxLength="65535" value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder={t(language, 'descriptionPlaceholder')} />
+              <textarea id="event-description" rows="2" maxLength="65535" value={form.description} onChange={(event) => updateFormField('description', event.target.value)} placeholder={t(language, 'descriptionPlaceholder')} aria-invalid={formErrorField === 'description'} aria-describedby={formErrorField === 'description' ? 'event-form-error' : 'event-description-help'} />
+              <span id="event-description-help" className="optional-label">{form.description.length.toLocaleString()} / 65,535</span>
             </label>
             <div className="event-form-row">
               <label className="form-label">{t(language, 'category')}
@@ -210,11 +248,11 @@ export default function EventDrawer({
                 </select>
               </label>
               <label className="form-label">{t(language, 'eventTime')} <span className="optional-label">{t(language, 'optional')}</span>
-                <input type="time" value={form.event_time} onChange={(event) => setForm({ ...form, event_time: event.target.value })} />
+                <input ref={eventTimeInputRef} id="event-time" type="time" value={form.event_time} onChange={(event) => updateFormField('event_time', event.target.value)} aria-invalid={formErrorField === 'event_time'} aria-describedby={formErrorField === 'event_time' ? 'event-form-error' : undefined} />
               </label>
             </div>
             <label className="form-label">{t(language, 'reminder')} <span className="optional-label">{t(language, 'optional')}</span>
-              <select value={form.reminder_offset_minutes} onChange={(event) => setForm({ ...form, reminder_offset_minutes: event.target.value })}>
+              <select value={form.reminder_offset_minutes} onChange={(event) => updateFormField('reminder_offset_minutes', event.target.value)} aria-invalid={formErrorField === 'event_time'} aria-describedby={formErrorField === 'event_time' ? 'event-form-error' : undefined}>
                 <option value="">{t(language, 'noReminder')}</option>
                 <option value="0">{t(language, 'reminderAtEventTime')}</option>
                 <option value="15">{t(language, 'reminder15MinutesBefore')}</option>
@@ -222,7 +260,7 @@ export default function EventDrawer({
                 <option value="1440">{t(language, 'reminder1DayBefore')}</option>
               </select>
             </label>
-            {formError && <p className="form-error" role="alert">{formError}</p>}
+            {formError && <p id="event-form-error" className="form-error" role="alert" aria-live="assertive">{formError}</p>}
             <button type="submit" className="save-event-button" disabled={saving || deletingId !== null}>
               {saving ? <span className="button-spinner" /> : null}
               {saving ? t(language, 'saving') : editing ? t(language, 'saveChanges') : t(language, 'addToCalendar')}

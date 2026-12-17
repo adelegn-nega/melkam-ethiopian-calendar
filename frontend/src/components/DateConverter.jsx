@@ -1,5 +1,5 @@
 import { ArrowDownUp, ArrowRight, CalendarCheck2 } from 'lucide-react';
-import { ETHIOPIAN_MONTHS } from '../utils/calendar.js';
+import { ETHIOPIAN_MONTHS, getEthMonthLength } from '../utils/calendar.js';
 import { t } from '../utils/i18n.js';
 
 export default function DateConverter({
@@ -12,11 +12,13 @@ export default function DateConverter({
   result,
   loading,
   error,
+  errorField,
   onConvert,
   onGoToDate,
   language,
 }) {
   const setEthiopianPart = (key, value) => onChangeEthiopianDate({ ...ethiopianDate, [key]: value });
+  const maximumEthiopianDay = getEthMonthLength(Number(ethiopianDate.year), Number(ethiopianDate.month)) || 30;
 
   return (
     <section className="side-card converter-card">
@@ -36,20 +38,20 @@ export default function DateConverter({
       <div className="converter-form">
         {mode === 'toEth' ? (
           <label className="form-label">{t(language, 'gregorianDate')}
-            <input type="date" value={gregorianDate} onChange={(event) => onChangeGregorianDate(event.target.value)} />
+            <input type="date" required value={gregorianDate} onChange={(event) => onChangeGregorianDate(event.target.value)} aria-invalid={errorField === 'gregorianDate'} aria-describedby={errorField === 'gregorianDate' ? 'conversion-error' : undefined} />
           </label>
         ) : (
           <div className="eth-date-fields">
             <label className="form-label">{t(language, 'year')}
-              <input type="number" min="1" value={ethiopianDate.year} onChange={(event) => setEthiopianPart('year', event.target.value)} />
+              <input type="number" min="1" value={ethiopianDate.year} onChange={(event) => setEthiopianPart('year', event.target.value)} aria-invalid={errorField === 'year'} aria-describedby={errorField === 'year' ? 'conversion-error' : undefined} />
             </label>
             <label className="form-label">{t(language, 'month')}
-              <select value={ethiopianDate.month} onChange={(event) => setEthiopianPart('month', Number(event.target.value))}>
+              <select value={ethiopianDate.month} onChange={(event) => setEthiopianPart('month', Number(event.target.value))} aria-invalid={errorField === 'month'} aria-describedby={errorField === 'month' ? 'conversion-error' : undefined}>
                 {ETHIOPIAN_MONTHS.map((month, index) => <option value={index + 1} key={month.en}>{language === 'am' ? month.am : month.en}</option>)}
               </select>
             </label>
             <label className="form-label">{t(language, 'day')}
-              <input type="number" min="1" max="30" value={ethiopianDate.day} onChange={(event) => setEthiopianPart('day', event.target.value)} />
+              <input type="number" min="1" max={maximumEthiopianDay} value={ethiopianDate.day} onChange={(event) => setEthiopianPart('day', event.target.value)} aria-invalid={errorField === 'day'} aria-describedby={errorField === 'day' ? 'conversion-error' : undefined} />
             </label>
           </div>
         )}
@@ -59,7 +61,7 @@ export default function DateConverter({
         </button>
       </div>
 
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {error && <p id="conversion-error" className="form-error" role="alert" aria-live="assertive">{error}</p>}
       {result && (
         <div className="conversion-result">
           <CalendarCheck2 size={17} />

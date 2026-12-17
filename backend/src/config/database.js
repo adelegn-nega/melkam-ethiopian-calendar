@@ -3,17 +3,22 @@ const mysql = require('mysql2/promise');
 
 require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 
+const databaseUrl = process.env.DATABASE_URL;
 const password = process.env.DB_PASSWORD;
-if (!password) {
-  throw new Error('DB_PASSWORD is missing. Set it in ethiopian-calendar-backend/.env or the process environment.');
+if (!databaseUrl && !password) {
+  throw new Error('Set DATABASE_URL or DB_PASSWORD in the process environment or backend .env file.');
 }
 
 const pool = mysql.createPool({
-  host: process.env.DB_HOST || 'localhost',
-  port: Number(process.env.DB_PORT || 3306),
-  user: process.env.DB_USER || 'root',
-  password,
-  database: process.env.DB_NAME || 'ethiopian_calendar_db',
+  ...(databaseUrl
+    ? { uri: databaseUrl }
+    : {
+      host: process.env.DB_HOST || 'localhost',
+      port: Number(process.env.DB_PORT || 3306),
+      user: process.env.DB_USER || 'root',
+      password,
+      database: process.env.DB_NAME || 'ethiopian_calendar_db',
+    }),
   charset: 'utf8mb4',
   waitForConnections: true,
   connectionLimit: 10,

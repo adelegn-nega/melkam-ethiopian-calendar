@@ -22,7 +22,11 @@ const TEXT = {
     public: 'Mark as a holiday in my calendar',
     signInRequired: 'Sign in to manage your private custom holidays.',
     signIn: 'Sign in or create an account',
-    namesRequired: 'Enter both holiday names.',
+    nameAmRequired: 'Enter an Amharic holiday name.',
+    nameEnRequired: 'Enter an English holiday name.',
+    nameTooLong: 'Holiday names must be no more than 150 characters.',
+    pagume6Help: 'Pagume 6 occurs only in Ethiopian leap years.',
+    pagumeDayLimit: 'Pagume has 5 days in common years and 6 days in leap years.',
     save: 'Save holiday',
     cancel: 'Cancel',
     none: 'No custom holidays yet.',
@@ -42,7 +46,11 @@ const TEXT = {
     public: 'በግል የቀን መቁጠሪያዬ ላይ በዓል አድርግ',
     signInRequired: 'የግል ብጁ በዓላትዎን ለማስተዳደር ይግቡ።',
     signIn: 'ይግቡ ወይም መለያ ይፍጠሩ',
-    namesRequired: 'የበዓሉን ሁለቱንም ስሞች ያስገቡ።',
+    nameAmRequired: 'የአማርኛ የበዓል ስም ያስገቡ።',
+    nameEnRequired: 'የእንግሊዝኛ የበዓል ስም ያስገቡ።',
+    nameTooLong: 'የበዓል ስሞች ከ150 ቁምፊዎች መብለጥ የለባቸውም።',
+    pagume6Help: 'ጳጉሜ 6 በመዝለያ ዓመታት ብቻ ይኖራል።',
+    pagumeDayLimit: 'ጳጉሜ በመደበኛ ዓመት 5 ቀን፣ በመዝለያ ዓመት 6 ቀን አለው።',
     save: 'በዓል አስቀምጥ',
     cancel: 'ሰርዝ',
     none: 'ብጁ በዓል የለም።',
@@ -68,10 +76,14 @@ export default function CustomHolidayManager({
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
+  const [formErrorField, setFormErrorField] = useState('');
   const text = TEXT[language];
 
   useEffect(() => {
-    if (!showForm) setFormError('');
+    if (!showForm) {
+      setFormError('');
+      setFormErrorField('');
+    }
   }, [showForm]);
 
   const reset = () => {
@@ -79,6 +91,7 @@ export default function CustomHolidayManager({
     setForm(EMPTY_FORM);
     setShowForm(false);
     setFormError('');
+    setFormErrorField('');
   };
 
   const edit = (holiday) => {
@@ -92,21 +105,52 @@ export default function CustomHolidayManager({
     });
     setShowForm(true);
     setFormError('');
+    setFormErrorField('');
   };
 
   const submit = async (event) => {
     event.preventDefault();
-    if (!form.name_am.trim() || !form.name_en.trim()) {
-      setFormError(text.namesRequired);
+    if (!form.name_am.trim()) {
+      setFormError(text.nameAmRequired);
+      setFormErrorField('name_am');
+      return;
+    }
+    if (!form.name_en.trim()) {
+      setFormError(text.nameEnRequired);
+      setFormErrorField('name_en');
+      return;
+    }
+    if (form.name_am.trim().length > 150 || form.name_en.trim().length > 150) {
+      const field = form.name_am.trim().length > 150 ? 'name_am' : 'name_en';
+      setFormError(text.nameTooLong);
+      setFormErrorField(field);
+      return;
+    }
+    if (Number(form.eth_month) === 13 && Number(form.eth_day) > 6) {
+      setFormError(text.pagumeDayLimit);
+      setFormErrorField('eth_day');
       return;
     }
     setSaving(true);
     setFormError('');
+    setFormErrorField('');
     try {
       await onSave(editing?.id, { ...form, name_am: form.name_am.trim(), name_en: form.name_en.trim() });
       reset();
     } catch (saveError) {
-      setFormError(saveError.message);
+      if (saveError.message.includes('eth_day must be between 1 and 6')) {
+        setFormError(text.pagumeDayLimit);
+        setFormErrorField('eth_day');
+      } else if (saveError.message.includes('name_am')) {
+        setFormError(text.nameAmRequired);
+        setFormErrorField('name_am');
+      } else if (saveError.message.includes('name_en')) {
+        setFormError(text.nameEnRequired);
+        setFormErrorField('name_en');
+      } else {
+        setFormError(saveError.message);
+        setFormErrorField('');
+      }
     } finally {
       setSaving(false);
     }
@@ -131,6 +175,7 @@ export default function CustomHolidayManager({
           setForm(EMPTY_FORM);
           setShowForm(true);
           setFormError('');
+          setFormErrorField('');
         }}><Plus size={14} /> {text.add}</button>}
       </div>
       {!authenticated && <div className="auth-required">
@@ -163,26 +208,27 @@ export default function CustomHolidayManager({
         <form className="custom-holiday-form" onSubmit={submit}>
           <h5>{editing ? text.edit : text.add}</h5>
           <label className="form-label">{text.nameAm}
-            <input required maxLength="150" lang="am" value={form.name_am} onChange={(event) => setForm({ ...form, name_am: event.target.value })} />
+            <input id="custom-holiday-name-am" required maxLength="150" lang="am" value={form.name_am} onChange={(event) => { setForm({ ...form, name_am: event.target.value }); setFormError(''); setFormErrorField(''); }} aria-invalid={formErrorField === 'name_am'} aria-describedby={formErrorField === 'name_am' ? 'custom-holiday-error' : undefined} />
           </label>
           <label className="form-label">{text.nameEn}
-            <input required maxLength="150" value={form.name_en} onChange={(event) => setForm({ ...form, name_en: event.target.value })} />
+            <input id="custom-holiday-name-en" required maxLength="150" value={form.name_en} onChange={(event) => { setForm({ ...form, name_en: event.target.value }); setFormError(''); setFormErrorField(''); }} aria-invalid={formErrorField === 'name_en'} aria-describedby={formErrorField === 'name_en' ? 'custom-holiday-error' : undefined} />
           </label>
           <div className="custom-holiday-form-row">
             <label className="form-label">{text.month}
-              <select value={form.eth_month} onChange={(event) => setForm({ ...form, eth_month: Number(event.target.value) })}>
+              <select value={form.eth_month} onChange={(event) => { setForm({ ...form, eth_month: Number(event.target.value) }); setFormError(''); setFormErrorField(''); }}>
                 {ETHIOPIAN_MONTHS.map((month, index) => <option key={month.en} value={index + 1}>{language === 'am' ? month.am : month.en}</option>)}
               </select>
             </label>
             <label className="form-label">{text.day}
-              <input type="number" required min="1" max="30" value={form.eth_day} onChange={(event) => setForm({ ...form, eth_day: Number(event.target.value) })} />
+              <input id="custom-holiday-day" type="number" required min="1" max="30" value={form.eth_day} onChange={(event) => { setForm({ ...form, eth_day: Number(event.target.value) }); setFormError(''); setFormErrorField(''); }} aria-invalid={formErrorField === 'eth_day'} aria-describedby={formErrorField === 'eth_day' ? 'custom-holiday-error pagume6-help' : 'pagume6-help'} />
+              <small id="pagume6-help" className="field-help">{text.pagume6Help}</small>
             </label>
           </div>
           <label className="custom-holiday-checkbox">
             <input type="checkbox" checked={form.is_public_holiday} onChange={(event) => setForm({ ...form, is_public_holiday: event.target.checked })} />
             {text.public}
           </label>
-          {formError && <p className="form-error" role="alert">{formError}</p>}
+          {formError && <p id="custom-holiday-error" className="form-error" role="alert" aria-live="assertive">{formError}</p>}
           <div className="custom-holiday-form-actions">
             <button type="button" onClick={reset}>{text.cancel}</button>
             <button type="submit" disabled={saving}>{saving ? text.saving : text.save}</button>

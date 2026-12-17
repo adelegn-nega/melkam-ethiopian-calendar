@@ -28,10 +28,12 @@ export default function CalendarView({
   const month = monthData ? ETHIOPIAN_MONTHS[monthData.ethMonth - 1] : null;
   const weekdays = t(language, 'weekdays');
   const leadingDays = monthData?.days.length ? gregorianWeekday(monthData.days[0].gregorianDate) : 0;
-  const eventCounts = events.reduce((counts, event) => {
+  const eventsByDay = events.reduce((groupedEvents, event) => {
     const day = Number(event.eth_day);
-    counts.set(day, (counts.get(day) || 0) + 1);
-    return counts;
+    const dayEvents = groupedEvents.get(day) || [];
+    dayEvents.push(event);
+    groupedEvents.set(day, dayEvents);
+    return groupedEvents;
   }, new Map());
 
   return (
@@ -102,8 +104,10 @@ export default function CalendarView({
         ))}
         {monthData?.days.map((day) => {
           const holiday = day.holidays?.[0];
-          const eventCount = eventCounts.get(day.day) || 0;
+          const dayEvents = eventsByDay.get(day.day) || [];
+          const eventCount = dayEvents.length;
           const hasEvent = eventCount > 0;
+          const eventTitles = dayEvents.map((event) => event.title).filter(Boolean);
           const isSelected = selectedDay?.day === day.day && selectedDay?.month === monthData.ethMonth &&
             selectedDay?.year === monthData.ethYear;
           const isToday = today?.year === monthData.ethYear && today?.month === monthData.ethMonth &&
@@ -114,7 +118,7 @@ export default function CalendarView({
               className={`day-cell${isSelected ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`}
               key={day.day}
               role="gridcell"
-              aria-label={`${day.day}, ${language === 'am' ? month?.am : month?.en} ${monthData.ethYear}; ${t(language, 'gregorianLabel')} ${day.gregorianDate}${holiday ? `; ${language === 'am' ? holiday.nameAm : holiday.nameEn}` : ''}${hasEvent ? `; ${t(language, 'hasEvents')}` : ''}`}
+              aria-label={`${day.day}, ${language === 'am' ? month?.am : month?.en} ${monthData.ethYear}; ${t(language, 'gregorianLabel')} ${day.gregorianDate}${holiday ? `; ${language === 'am' ? holiday.nameAm : holiday.nameEn}` : ''}${hasEvent ? `; ${t(language, 'hasEvents')}: ${eventTitles.join(', ')}` : ''}`}
               aria-pressed={isSelected}
               onClick={() => onSelectDay(day)}
             >
@@ -123,10 +127,13 @@ export default function CalendarView({
                 <span className="eth-day-number">{day.day}</span>
                 <span className="greg-day-number">{day.gregorianDay}</span>
               </span>
-              <span className="day-indicators">
+              <span className={`day-indicators${holiday ? ' has-holiday' : ''}${hasEvent ? ' has-event' : ''}`}>
                 {holiday && <span className="holiday-chip" title={`${holiday.nameAm} · ${holiday.nameEn}`}>{language === 'am' ? holiday.nameAm : holiday.nameEn}</span>}
-                {hasEvent && <span className="event-markers" aria-label={`${eventCount} event${eventCount === 1 ? '' : 's'}`} title={`${eventCount} event${eventCount === 1 ? '' : 's'}`}>
-                  {Array.from({ length: Math.min(eventCount, 3) }, (_, index) => <i key={index} />)}
+                {hasEvent && <span className="event-day-chip" title={eventTitles.join(', ')}>
+                  <span className="event-title-chip">{eventTitles[0]}</span>
+                  <span className="event-markers" aria-hidden="true">
+                    {Array.from({ length: Math.min(eventCount, 3) }, (_, index) => <i key={index} />)}
+                  </span>
                 </span>}
               </span>
             </button>
